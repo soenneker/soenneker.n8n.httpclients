@@ -21,6 +21,7 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
     private readonly string? _baseUrl;
     private readonly string _authHeaderName;
     private readonly string _authHeaderValueTemplate;
+    private volatile ClientLookup? _lastLookup;
     private readonly ConcurrentDictionary<string, byte> _clientIds = new();
     private readonly string _providerId = Guid.NewGuid().ToString("N");
 
@@ -48,12 +49,18 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
 
-        var baseUri = new Uri(baseUrl, UriKind.Absolute);
-        string clientId = GetClientId(apiKey, baseUri);
-        _clientIds.TryAdd(clientId, 0);
+        ClientLookup? lookup = _lastLookup;
+        if (lookup is null || !string.Equals(lookup.BaseUrl, baseUrl, StringComparison.Ordinal) ||
+            !lookup.Key.TryGetTarget(out string? previous) || !ReferenceEquals(previous, apiKey))
+        {
+            var baseUri = new Uri(baseUrl, UriKind.Absolute);
+            string id = GetClientId(apiKey, baseUri);
+            _clientIds.TryAdd(id, 0);
+            _lastLookup = lookup = new ClientLookup(new WeakReference<string>(apiKey), baseUrl, baseUri, id);
+        }
 
-        return _httpClientCache.Get(clientId,
-            (apiKey, baseUri, authHeaderName: _authHeaderName, authHeaderValueTemplate: _authHeaderValueTemplate), static state =>
+        return _httpClientCache.Get(lookup.Id,
+            (apiKey, baseUri: lookup.BaseUri, authHeaderName: _authHeaderName, authHeaderValueTemplate: _authHeaderValueTemplate), static state =>
             {
                 string authHeaderValue = state.authHeaderValueTemplate.Replace("{token}", state.apiKey, StringComparison.Ordinal);
 
