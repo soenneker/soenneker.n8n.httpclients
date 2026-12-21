@@ -20,10 +20,12 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _configuration;
     private readonly string? _baseUrl;
+    private volatile Uri? _configuredUri;
     private readonly string _authHeaderName;
-    private readonly string _authHeaderValueTemplate;
+    private const string _defaultTemplate = "{token}";
+    private readonly string? _authHeaderValueTemplate;
     private readonly ConditionalWeakTable<string, ClientLookup> _lookups = new();
-    private readonly ConcurrentDictionary<string, byte> _clientIds = new();
+    private readonly ConcurrentDictionary<string, byte> _clientIds = new(concurrencyLevel: 4, capacity: 7);
     private readonly string _providerId = Guid.NewGuid().ToString("N");
 
     public N8nOpenApiHttpClient(IHttpClientCache httpClientCache, ISsrfHttpClientCache ssrfHttpClientCache, IConfiguration config)
@@ -32,7 +34,7 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
         _configuration = config;
         _baseUrl = config["N8n:ClientBaseUrl"];
         _authHeaderName = config["N8n:AuthHeaderName"] ?? "X-N8N-API-KEY";
-        _authHeaderValueTemplate = config["N8n:AuthHeaderValueTemplate"] ?? "{token}";
+        _authHeaderValueTemplate = config["N8n:AuthHeaderValueTemplate"];
     }
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
@@ -52,7 +54,9 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
 
         if (!_lookups.TryGetValue(apiKey, out ClientLookup? lookup) || !string.Equals(lookup.BaseUrl, baseUrl, StringComparison.Ordinal))
         {
-            var baseUri = new Uri(baseUrl, UriKind.Absolute);
+            Uri baseUri = baseUrl == _baseUrl
+                ? _configuredUri ??= new Uri(baseUrl, UriKind.Absolute)
+                : new Uri(baseUrl, UriKind.Absolute);
             string id = GetClientId(apiKey, baseUri);
             _clientIds.TryAdd(id, 0);
             lookup = new ClientLookup(baseUrl, baseUri, id);
@@ -60,9 +64,11 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
         }
 
         return _httpClientCache.Get(lookup.Id,
-            (apiKey, baseUri: lookup.BaseUri, authHeaderName: _authHeaderName, authHeaderValueTemplate: _authHeaderValueTemplate), static state =>
+            (apiKey, baseUri: lookup.BaseUri, provider: this), static state =>
             {
-                string authHeaderValue = state.authHeaderValueTemplate.Replace("{token}", state.apiKey, StringComparison.Ordinal);
+                string authHeaderValue = state.provider._authHeaderValueTemplate is null
+                    ? state.apiKey
+                    : state.provider._authHeaderValueTemplate.Replace("{token}", state.apiKey, StringComparison.Ordinal);
 
                 return new HttpClientOptions
                 {
@@ -70,7 +76,7 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
                     AllowAutoRedirect = false,
                     DefaultRequestHeaders = new Dictionary<string, string>
                     {
-                        {state.authHeaderName, authHeaderValue},
+                        {state.provider._authHeaderName, authHeaderValue},
                     }
                 };
             }, cancellationToken);
@@ -78,7 +84,7 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
 
     private string GetClientId(string apiKey, Uri baseUri)
     {
-        string value = $"{_providerId}\0{apiKey}\0{baseUri}\0{_authHeaderName}\0{_authHeaderValueTemplate}";
+        string value = $"{_providerId}\0{apiKey}\0{baseUri}\0{_authHeaderName}\0{_authHeaderValueTemplate ?? _defaultTemplate}";
 
         return $"{nameof(N8nOpenApiHttpClient)}:{XxHash3Util.Hash(value)}";
     }
