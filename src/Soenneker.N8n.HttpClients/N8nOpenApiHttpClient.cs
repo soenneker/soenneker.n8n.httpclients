@@ -11,6 +11,7 @@ using Soenneker.Hashing.XxHash;
 using Soenneker.N8n.HttpClients.Abstract;
 using Soenneker.Utils.HttpClientCache.Abstract;
 using Soenneker.Utils.HttpClientCache.Ssrf.Abstract;
+using Soenneker.Utils.HttpClientCache;
 
 namespace Soenneker.N8n.HttpClients;
 
@@ -77,7 +78,7 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
 
     private string GetClientId(string apiKey, Uri baseUri)
     {
-        _providerId ??= CreateCacheKey();
+        _providerId ??= HttpClientCacheKey.Create();
         string value = $"{_providerId}\0{apiKey}\0{baseUri}\0{_authHeaderName}\0{_authHeaderValueTemplate ?? _defaultTemplate}";
 
         return $"{nameof(N8nOpenApiHttpClient)}:{XxHash3Util.Hash(value)}";
@@ -125,13 +126,6 @@ public sealed class N8nOpenApiHttpClient : IN8nOpenApiHttpClient
         // Never hold the lock while calling the cache or awaiting cleanup.
         lock (_clientIdsLock)
             return (_firstClientId, _otherClientIds is null ? [] : [.. _otherClientIds]);
-    }
-
-    private static string CreateCacheKey()
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        Guid.NewGuid().TryWriteBytes(bytes);
-        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
